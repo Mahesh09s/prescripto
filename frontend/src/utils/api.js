@@ -9,7 +9,8 @@ import axios from 'axios';
  *
  * The env var takes precedence; /api is the local-dev fallback.
  */
-const BASE_URL = import.meta.env.VITE_API_URL || '/api';
+const rawBaseUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/\/+$/, '');
+const BASE_URL = rawBaseUrl || '/api';
 
 // Warn clearly if running in production without the required env var
 if (import.meta.env.PROD && !import.meta.env.VITE_API_URL) {

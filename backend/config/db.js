@@ -2,6 +2,26 @@ import mongoose from "mongoose";
 
 const MAX_RETRIES = 3;
 const RETRY_DELAY_MS = 5000;
+const RECONNECT_INTERVAL_MS = 30000;
+
+let listenersRegistered = false;
+let reconnectTimer = null;
+
+/** Returns true when Mongoose has an active connection to MongoDB. */
+export const isDBConnected = () => mongoose.connection.readyState === 1;
+
+const scheduleReconnect = () => {
+  if (reconnectTimer) return;
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    if (!isDBConnected()) {
+      console.log("🔄 MongoDB: attempting background reconnect...");
+      await connectDB(1);
+    }
+  }, RECONNECT_INTERVAL_MS);
+  // Don't keep the Node process alive solely for this timer
+  if (typeof reconnectTimer.unref === "function") reconnectTimer.unref();
+};
 
 const connectDB = async (attempt = 1) => {
   const uri = process.env.MONGO_URI;
@@ -10,9 +30,14 @@ const connectDB = async (attempt = 1) => {
     process.exit(1);
   }
 
-  // Register lifecycle events once (on first attempt only)
-  if (attempt === 1) {
+  // Register lifecycle events once across the process lifetime
+  if (!listenersRegistered) {
+    listenersRegistered = true;
     mongoose.connection.on("connected", () => {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       console.log(`✅ MongoDB Connected: ${mongoose.connection.host}`);
     });
     mongoose.connection.on("error", (err) => {
@@ -20,8 +45,11 @@ const connectDB = async (attempt = 1) => {
     });
     mongoose.connection.on("disconnected", () => {
       console.warn("⚠️  MongoDB disconnected");
+      scheduleReconnect();
     });
   }
+
+  if (isDBConnected()) return;
 
   try {
     await mongoose.connect(uri, {
@@ -44,15 +72,15 @@ const connectDB = async (attempt = 1) => {
       return connectDB(attempt + 1);
     }
 
-    // All retries exhausted — log clearly but DO NOT exit.
-    // The server stays alive; individual route handlers will return 503
-    // because Mongoose will be in disconnected state.
+    // All retries exhausted — log clearly, keep server alive, and schedule periodic retry.
+    // The requireDB middleware in server.js returns 503 immediately until DB reconnects.
     console.error(
       "❌ MongoDB: all retry attempts exhausted.\n" +
       "   Check MONGO_URI, Atlas Network Access (allow 0.0.0.0/0 for Render),\n" +
       "   and that the cluster is not paused.\n" +
       "   Server will continue running — API calls will return 503 until DB reconnects."
     );
+    scheduleReconnect();
   }
 };
 

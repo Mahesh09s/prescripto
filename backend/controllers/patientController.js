@@ -18,18 +18,44 @@ const getGoogleClient = () => {
   return googleClient;
 };
 
+/* ─── Helper: map Mongoose/DB errors to appropriate HTTP status ───────────── */
+const handleControllerError = (res, label, e) => {
+  console.error(`${label} error:`, e.message);
+  if (e.code === 11000) {
+    return res.status(409).json({ success: false, message: "Email already registered" });
+  }
+  if (e.name === "ValidationError") {
+    const messages = Object.values(e.errors || {}).map((err) => err.message);
+    return res.status(400).json({ success: false, message: messages.join(", ") || "Invalid input" });
+  }
+  if (e.name === "CastError") {
+    return res.status(400).json({ success: false, message: "Invalid ID format" });
+  }
+  if (e.name === "MongooseError" || e.name === "MongoNetworkError" || e.name === "MongoServerSelectionError") {
+    return res.status(503).json({ success: false, message: "Database temporarily unavailable. Please try again." });
+  }
+  return res.status(500).json({ success: false, message: "Server error" });
+};
+
 /* ─── Register Patient ─────────────────────────────────────────────────────── */
 export const registerPatient = async (req, res) => {
   try {
     const { name, email, password, phone } = req.body;
 
-    if (!name || !email || !password || !phone) {
+    if (
+      typeof name !== "string" || !name.trim() ||
+      typeof email !== "string" || !email.trim() ||
+      typeof password !== "string" || !password ||
+      typeof phone !== "string" || !phone.trim()
+    ) {
       return res.status(400).json({ success: false, message: "Missing required fields" });
     }
 
+    const normalizedEmail = email.trim().toLowerCase();
+
     // Basic email format check
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
+    if (!emailRegex.test(normalizedEmail)) {
       return res.status(400).json({ success: false, message: "Invalid email format" });
     }
 
@@ -37,7 +63,7 @@ export const registerPatient = async (req, res) => {
       return res.status(400).json({ success: false, message: "Password must be at least 6 characters" });
     }
 
-    const exists = await patientModel.findOne({ email: email.toLowerCase() });
+    const exists = await patientModel.findOne({ email: normalizedEmail });
     if (exists) {
       return res.status(409).json({ success: false, message: "Email already registered" });
     }
@@ -45,9 +71,9 @@ export const registerPatient = async (req, res) => {
     const hash = await bcrypt.hash(password, 12);
     const patient = await patientModel.create({
       name: name.trim(),
-      email: email.toLowerCase().trim(),
+      email: normalizedEmail,
       password: hash,
-      phone,
+      phone: phone.trim(),
       authProvider: "local",
     });
 
@@ -57,8 +83,7 @@ export const registerPatient = async (req, res) => {
 
     res.status(201).json({ success: true, token, role: "patient", patient: patientData });
   } catch (e) {
-    console.error("registerPatient error:", e.message);
-    res.status(500).json({ success: false, message: "Server error" });
+    return handleControllerError(res, "registerPatient", e);
   }
 };
 
@@ -67,11 +92,12 @@ export const loginPatient = async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    if (!email || !password) {
+    if (typeof email !== "string" || !email.trim() || typeof password !== "string" || !password) {
       return res.status(400).json({ success: false, message: "Email and password are required" });
     }
 
-    const patient = await patientModel.findOne({ email: email.toLowerCase() });
+    const normalizedEmail = email.trim().toLowerCase();
+    const patient = await patientModel.findOne({ email: normalizedEmail });
     if (!patient) {
       return res.status(401).json({ success: false, message: "Invalid credentials" });
     }
@@ -95,8 +121,7 @@ export const loginPatient = async (req, res) => {
 
     res.json({ success: true, token, role: "patient", patient: patientData });
   } catch (e) {
-    console.error("loginPatient error:", e.message);
-    res.status(500).json({ success: false, message: "Server error" });
+    return handleControllerError(res, "loginPatient", e);
   }
 };
 
@@ -118,7 +143,7 @@ export const googleAuthPatient = async (req, res) => {
   try {
     const { credential } = req.body;
 
-    if (!credential) {
+    if (typeof credential !== "string" || !credential.trim()) {
       return res.status(400).json({ success: false, message: "Google credential is required" });
     }
 
@@ -143,27 +168,40 @@ export const googleAuthPatient = async (req, res) => {
       return res.status(401).json({ success: false, message: "Invalid Google token" });
     }
 
-    const { sub: googleId, email, name, picture } = payload;
+    const { sub: googleId, email, email_verified: emailVerified, name, picture } = payload || {};
 
-    if (!email) {
+    if (!googleId || !email) {
       return res.status(400).json({ success: false, message: "Google account has no email" });
     }
 
+    if (emailVerified !== true) {
+      return res.status(403).json({ success: false, message: "Google email address is not verified" });
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+
     // ── Find or create patient ────────────────────────────────────────────
-    let patient = await patientModel.findOne({
-      $or: [{ googleId }, { email: email.toLowerCase() }],
-    });
+    // Look up by googleId first to prevent cross-account collision
+    let patient = await patientModel.findOne({ googleId });
+    if (!patient) {
+      patient = await patientModel.findOne({ email: normalizedEmail });
+    }
 
     if (!patient) {
       // Auto-register new Google user
       patient = await patientModel.create({
-        name: name || email.split("@")[0],
-        email: email.toLowerCase(),
+        name: (name && name.trim()) || normalizedEmail.split("@")[0],
+        email: normalizedEmail,
         googleId,
         googlePicture: picture || null,
         image: picture || "default.jpg",
         authProvider: "google",
         phone: "", // Will be completed in profile
+      });
+    } else if (patient.googleId && patient.googleId !== googleId) {
+      return res.status(409).json({
+        success: false,
+        message: "This email is already linked to a different Google account.",
       });
     } else {
       // Link Google ID to existing local account if not already linked
@@ -191,8 +229,7 @@ export const googleAuthPatient = async (req, res) => {
 
     res.json({ success: true, token, role: "patient", patient: patientData });
   } catch (e) {
-    console.error("googleAuthPatient error:", e.message);
-    res.status(500).json({ success: false, message: "Server error" });
+    return handleControllerError(res, "googleAuthPatient", e);
   }
 };
 
@@ -228,7 +265,6 @@ export const updatePatientProfile = async (req, res) => {
 
     res.json({ success: true, patient: updated });
   } catch (e) {
-    console.error("updatePatientProfile error:", e.message);
-    res.status(500).json({ success: false, message: "Server error" });
+    return handleControllerError(res, "updatePatientProfile", e);
   }
 };

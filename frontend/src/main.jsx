@@ -12,18 +12,26 @@ import './index.css'
  * If not set, the GoogleOAuthProvider wraps silently and the "Continue with Google"
  * button will show an error when clicked (graceful degradation).
  */
-const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || '';
+const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
+
+const AppProviders = (
+  <AppContextProvider>
+    <ChatProvider>
+      <App />
+    </ChatProvider>
+  </AppContextProvider>
+);
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <BrowserRouter>
-      <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
-        <AppContextProvider>
-          <ChatProvider>
-            <App />
-          </ChatProvider>
-        </AppContextProvider>
-      </GoogleOAuthProvider>
+      {GOOGLE_CLIENT_ID ? (
+        <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
+          {AppProviders}
+        </GoogleOAuthProvider>
+      ) : (
+        AppProviders
+      )}
     </BrowserRouter>
   </StrictMode>
 )

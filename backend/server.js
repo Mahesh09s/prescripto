@@ -7,7 +7,7 @@ import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
 import rateLimit from "express-rate-limit";
-import connectDB from "./config/db.js";
+import connectDB, { isDBConnected } from "./config/db.js";
 
 // Route imports
 import doctorRoutes      from "./routes/doctorRoutes.js";
@@ -24,10 +24,14 @@ import { notFound, errorHandler } from "./middleware/errorMiddleware.js";
 // Strips MongoDB operators ($, .) from req.body only.
 const sanitizeBody = (obj) => {
   if (!obj || typeof obj !== "object") return;
+  if (Array.isArray(obj)) {
+    obj.forEach((item) => sanitizeBody(item));
+    return;
+  }
   for (const key of Object.keys(obj)) {
     if (key.startsWith("$") || key.includes(".")) {
       delete obj[key];
-    } else if (typeof obj[key] === "object" && !Array.isArray(obj[key])) {
+    } else if (obj[key] && typeof obj[key] === "object") {
       sanitizeBody(obj[key]);
     }
   }
@@ -88,14 +92,19 @@ app.use(compression());
 
 // ─── CORS ─────────────────────────────────────────────────────────────────────
 // CLIENT_URL is the canonical env var for production frontend URL (Vercel URL)
-// FRONTEND_URL is also accepted as an alias for backward compatibility
-const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL;
+// FRONTEND_URL is also accepted as an alias for backward compatibility.
+// Supports comma-separated origins and strips trailing slashes.
+const rawClientUrls = process.env.CLIENT_URL || process.env.FRONTEND_URL || "";
+const clientUrls = rawClientUrls
+  .split(",")
+  .map((u) => u.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
 
 const allowedOrigins = [
   "http://localhost:5173", // Vite dev server
   "http://localhost:4173", // Vite preview
-  clientUrl,              // Production frontend (set in Render env vars)
-].filter(Boolean);
+  ...clientUrls,           // Production frontend(s) (set in Render env vars)
+];
 
 app.use(
   cors({
@@ -163,7 +172,20 @@ const chatLimiter = rateLimit({
   skip: () => process.env.NODE_ENV === "test",
 });
 
-// Apply limiters
+// ─── Database Readiness Guard ────────────────────────────────────────────────
+// Fails fast with HTTP 503 instead of hanging 10s on Mongoose buffer timeout
+// and returning a misleading generic 500 "Server error".
+const requireDB = (_req, res, next) => {
+  if (!isDBConnected()) {
+    return res.status(503).json({
+      success: false,
+      message: "Database temporarily unavailable. Please try again in a moment.",
+    });
+  }
+  next();
+};
+
+// Apply limiters and DB readiness guard
 app.use("/api", apiLimiter);
 app.use("/api/doctors/login",        authLimiter);
 app.use("/api/doctors/register",     authLimiter);
@@ -171,6 +193,7 @@ app.use("/api/patients/login",       authLimiter);
 app.use("/api/patients/register",    authLimiter);
 app.use("/api/patients/google-auth", authLimiter);
 app.use("/api/chat/message",         chatLimiter);
+app.use("/api", requireDB);
 
 // ─── Health Check ─────────────────────────────────────────────────────────────
 app.get("/", (_req, res) => {
@@ -179,6 +202,7 @@ app.get("/", (_req, res) => {
     message:     "Prescripto API is running 🚀",
     version:     "2.0.0",
     environment: process.env.NODE_ENV || "development",
+    database:    isDBConnected() ? "connected" : "disconnected",
     timestamp:   new Date().toISOString(),
     features: {
       googleOAuth: !!process.env.GOOGLE_CLIENT_ID,
@@ -237,7 +261,7 @@ const server = app.listen(PORT, () => {
   console.log(`🌐 Health check: http://localhost:${PORT}/`);
   console.log(`🔑 Google OAuth: ${process.env.GOOGLE_CLIENT_ID ? "✅ Enabled" : "⚠️  Disabled (set GOOGLE_CLIENT_ID)"}`);
   console.log(`🤖 AI Chatbot:   ${process.env.GEMINI_API_KEY   ? "✅ Enabled" : "⚠️  Fallback mode (set GEMINI_API_KEY)"}`);
-  if (clientUrl) console.log(`🔗 CORS allow:   ${clientUrl}`);
+  if (clientUrls.length > 0) console.log(`🔗 CORS allow:   ${clientUrls.join(", ")}`);
 });
 
 // ─── Graceful process error handlers ─────────────────────────────────────────

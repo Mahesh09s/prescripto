@@ -30,19 +30,37 @@ const Login = () => {
   const { login } = useContext(AppContext);
 
   const resetError   = () => setError('');
-  const validateEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
+  const validateEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
+  const googleConfigured = Boolean(import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim());
+
+  const getReadableError = (err, fallback = 'Server error. Please try again.') => {
+    if (err?.code === 'ECONNABORTED') {
+      return 'Server is waking up or taking too long to respond. Please try again in a moment.';
+    }
+    if (!err?.response) {
+      return 'Unable to connect to the server. Please check your connection and try again.';
+    }
+    return err.response?.data?.message || fallback;
+  };
 
   /* ── Email/Password Submit ────────────────────────────────────────────── */
   const onSubmitHandler = async (event) => {
     event.preventDefault();
+    if (loading || googleLoading) return;
     resetError();
 
+    const trimmedEmail = email.trim();
+
     // Client-side validation
-    if (!email || !validateEmail(email)) {
+    if (!trimmedEmail || !validateEmail(trimmedEmail)) {
       setError('Please enter a valid email address.');
       return;
     }
-    if (!password || password.length < 6) {
+    if (!password) {
+      setError('Please enter your password.');
+      return;
+    }
+    if (state === 'Sign Up' && password.length < 6) {
       setError('Password must be at least 6 characters.');
       return;
     }
@@ -60,12 +78,12 @@ const Login = () => {
       let res;
       if (state === 'Login') {
         const endpoint = role === 'doctor' ? '/doctors/login' : '/patients/login';
-        res = await api.post(endpoint, { email, password });
+        res = await api.post(endpoint, { email: trimmedEmail, password });
       } else {
         const endpoint = role === 'doctor' ? '/doctors/register' : '/patients/register';
         const payload  = role === 'doctor'
-          ? { name, email, password, speciality: 'General physician' }
-          : { name, email, password, phone };
+          ? { name: name.trim(), email: trimmedEmail, password, speciality: 'General physician' }
+          : { name: name.trim(), email: trimmedEmail, password, phone: phone.trim() };
         res = await api.post(endpoint, payload);
       }
 
@@ -82,7 +100,7 @@ const Login = () => {
         setError(res.data.message || 'Something went wrong.');
       }
     } catch (err) {
-      setError(err.response?.data?.message || 'Server error. Please try again.');
+      setError(getReadableError(err));
     } finally {
       setLoading(false);
     }
@@ -123,9 +141,9 @@ const Login = () => {
       }
     } catch (err) {
       if (err.response?.status === 503) {
-        setError('Google sign-in is not configured on this server. Use email/password instead.');
+        setError(err.response?.data?.message || 'Google sign-in is not configured on this server. Use email/password instead.');
       } else {
-        setError(err.response?.data?.message || 'Google sign-in error. Please try again.');
+        setError(getReadableError(err, 'Google sign-in error. Please try again.'));
       }
     } finally {
       setGoogleLoading(false);
@@ -178,7 +196,11 @@ const Login = () => {
         {role === 'patient' && (
           <>
             <div className="w-full flex justify-center" id="google-signin-btn">
-              {googleLoading ? (
+              {!googleConfigured ? (
+                <div className="w-full text-center py-2 px-3 rounded-lg border border-gray-200 bg-gray-50 text-gray-500 text-xs">
+                  Google Sign-In is currently unavailable. Please use email and password below.
+                </div>
+              ) : googleLoading ? (
                 <div className="w-full flex items-center justify-center gap-2 py-2.5 px-4
                                 rounded-lg border border-gray-200 bg-white text-gray-600 text-sm">
                   <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">

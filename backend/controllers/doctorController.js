@@ -3,17 +3,43 @@ import doctorModel from "../models/doctorModel.js";
 import generateToken from "../utils/generateToken.js";
 import appointmentModel from "../models/appointmentModel.js";
 
+/* ─── Helper: map Mongoose/DB errors to appropriate HTTP status ───────────── */
+const handleControllerError = (res, label, e) => {
+  console.error(`${label} error:`, e.message);
+  if (e.code === 11000) {
+    return res.status(409).json({ success: false, message: "Email already registered" });
+  }
+  if (e.name === "ValidationError") {
+    const messages = Object.values(e.errors || {}).map((err) => err.message);
+    return res.status(400).json({ success: false, message: messages.join(", ") || "Invalid input" });
+  }
+  if (e.name === "CastError") {
+    return res.status(400).json({ success: false, message: "Invalid ID format" });
+  }
+  if (e.name === "MongooseError" || e.name === "MongoNetworkError" || e.name === "MongoServerSelectionError") {
+    return res.status(503).json({ success: false, message: "Database temporarily unavailable. Please try again." });
+  }
+  return res.status(500).json({ success: false, message: "Server error" });
+};
+
 /* ─── Register Doctor ──────────────────────────────────────────────────────── */
 export const registerDoctor = async (req, res) => {
   try {
     const { name, email, password, speciality, address } = req.body;
 
-    if (!name || !email || !password || !speciality) {
+    if (
+      typeof name !== "string" || !name.trim() ||
+      typeof email !== "string" || !email.trim() ||
+      typeof password !== "string" || !password ||
+      typeof speciality !== "string" || !speciality.trim()
+    ) {
       return res.status(400).json({ success: false, message: "Missing required fields" });
     }
 
+    const normalizedEmail = email.trim().toLowerCase();
+
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
+    if (!emailRegex.test(normalizedEmail)) {
       return res.status(400).json({ success: false, message: "Invalid email format" });
     }
 
@@ -21,7 +47,7 @@ export const registerDoctor = async (req, res) => {
       return res.status(400).json({ success: false, message: "Password must be at least 6 characters" });
     }
 
-    const exists = await doctorModel.findOne({ email: email.toLowerCase() });
+    const exists = await doctorModel.findOne({ email: normalizedEmail });
     if (exists) {
       return res.status(409).json({ success: false, message: "Email already registered" });
     }
@@ -29,10 +55,10 @@ export const registerDoctor = async (req, res) => {
     const hash = await bcrypt.hash(password, 12);
     const doctor = await doctorModel.create({
       name: name.trim(),
-      email: email.toLowerCase().trim(),
+      email: normalizedEmail,
       password: hash,
-      speciality,
-      address: address || {},
+      speciality: speciality.trim(),
+      address: address && typeof address === "object" ? address : {},
       date: new Date(),
     });
 
@@ -42,8 +68,7 @@ export const registerDoctor = async (req, res) => {
 
     res.status(201).json({ success: true, token, role: "doctor", doctor: doctorData });
   } catch (e) {
-    console.error("registerDoctor error:", e.message);
-    res.status(500).json({ success: false, message: "Server error" });
+    return handleControllerError(res, "registerDoctor", e);
   }
 };
 
@@ -52,11 +77,12 @@ export const loginDoctor = async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    if (!email || !password) {
+    if (typeof email !== "string" || !email.trim() || typeof password !== "string" || !password) {
       return res.status(400).json({ success: false, message: "Email and password are required" });
     }
 
-    const doctor = await doctorModel.findOne({ email: email.toLowerCase() });
+    const normalizedEmail = email.trim().toLowerCase();
+    const doctor = await doctorModel.findOne({ email: normalizedEmail });
     if (!doctor) {
       return res.status(401).json({ success: false, message: "Invalid credentials" });
     }
@@ -72,8 +98,7 @@ export const loginDoctor = async (req, res) => {
 
     res.json({ success: true, token, role: "doctor", doctor: doctorData });
   } catch (e) {
-    console.error("loginDoctor error:", e.message);
-    res.status(500).json({ success: false, message: "Server error" });
+    return handleControllerError(res, "loginDoctor", e);
   }
 };
 
@@ -137,8 +162,7 @@ export const updateDoctorProfile = async (req, res) => {
 
     res.json({ success: true, doctor: updated });
   } catch (e) {
-    console.error("updateDoctorProfile error:", e.message);
-    res.status(500).json({ success: false, message: "Server error" });
+    return handleControllerError(res, "updateDoctorProfile", e);
   }
 };
 

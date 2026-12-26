@@ -22,7 +22,7 @@ export const protect = (allowedRoles = []) => {
 
       let decoded;
       try {
-        decoded = jwt.verify(token, process.env.JWT_SECRET);
+        decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ["HS256"] });
       } catch (err) {
         if (err.name === "TokenExpiredError") {
           return res.status(401).json({ success: false, message: "Token expired, please log in again" });
@@ -34,10 +34,14 @@ export const protect = (allowedRoles = []) => {
         return res.status(401).json({ success: false, message: "Malformed token" });
       }
 
+      if (decoded.role !== "doctor" && decoded.role !== "patient") {
+        return res.status(401).json({ success: false, message: "Invalid token role" });
+      }
+
       let user;
       if (decoded.role === "doctor") {
         user = await doctorModel.findById(decoded.id).select("-password");
-      } else if (decoded.role === "patient") {
+      } else {
         user = await patientModel.findById(decoded.id).select("-password");
       }
 
@@ -55,6 +59,9 @@ export const protect = (allowedRoles = []) => {
       next();
     } catch (err) {
       console.error("authMiddleware error:", err.message);
+      if (err.name === "MongooseError" || err.name === "MongoNetworkError") {
+        return res.status(503).json({ success: false, message: "Database temporarily unavailable. Please try again." });
+      }
       return res.status(500).json({ success: false, message: "Authentication error" });
     }
   };
