@@ -6,7 +6,7 @@ import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import connectDB, { isDBConnected } from "./config/db.js";
 
 // Route imports
@@ -134,9 +134,10 @@ app.use(express.urlencoded({ extended: true, limit: "500kb" }));
 app.use(mongoSanitize);
 
 // ─── Rate Limiting ────────────────────────────────────────────────────────────
-// Key generator: use real IP (works behind Render's proxy with trust proxy: 1)
+// Key generator: use ipKeyGenerator for safe IPv6 subnet normalization
+// (works behind Render's proxy with trust proxy: 1 and avoids ERR_ERL_KEY_GEN_IPV6).
 const keyGenerator = (req) => {
-  return req.ip || req.connection.remoteAddress || "unknown";
+  return ipKeyGenerator(req.ip || req.socket?.remoteAddress || "127.0.0.1");
 };
 
 // General API limiter — 100 requests per 15 minutes per IP

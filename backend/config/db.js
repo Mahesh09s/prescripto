@@ -24,10 +24,26 @@ const scheduleReconnect = () => {
 };
 
 const connectDB = async (attempt = 1) => {
-  const uri = process.env.MONGO_URI;
+  const rawUri = process.env.MONGO_URI;
+  const uri = typeof rawUri === "string" ? rawUri.trim() : "";
+
   if (!uri) {
-    console.error("❌ MONGO_URI is not defined in environment variables");
-    process.exit(1);
+    console.error("❌ MONGO_URI is not defined in environment variables.");
+    console.error("   Set MONGO_URI to a valid mongodb:// or mongodb+srv:// connection string.");
+    return;
+  }
+
+  // Validate scheme before calling mongoose.connect (never print the URI value)
+  if (!/^mongodb(\+srv)?:\/\//i.test(uri)) {
+    const hints = [];
+    if (/^["'].*["']$/.test(uri)) hints.push("remove surrounding quotes");
+    if (/^MONGO_URI\s*=/i.test(uri)) hints.push("do not include the 'MONGO_URI=' prefix in the value");
+    const hintText = hints.length ? ` Hint: ${hints.join(" and ")}.` : "";
+    console.error(
+      `❌ Invalid MONGO_URI configuration: expected connection string to start with "mongodb://" or "mongodb+srv://".${hintText}\n` +
+      "   Server will continue running — API calls will return 503 until MONGO_URI is fixed and the service is redeployed."
+    );
+    return;
   }
 
   // Register lifecycle events once across the process lifetime

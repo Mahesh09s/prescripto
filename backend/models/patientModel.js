@@ -38,12 +38,11 @@ const patientSchema = new mongoose.Schema(
 
     /**
      * Google's unique user ID ("sub" claim from the ID token).
-     * Sparse index allows multiple null values while enforcing uniqueness for set values.
+     * Indexed below with a single sparse index definition (no duplicate schema index).
      */
     googleId: {
       type: String,
       default: null,
-      sparse: true,
     },
 
     /**
